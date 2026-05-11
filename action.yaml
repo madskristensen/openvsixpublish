@@ -18,37 +18,59 @@ runs:
     - name: Publish to Gallery
       id: publish_gallery
       shell: pwsh
+      env:
+        OPENVSIX_VSIX_FILE: ${{ inputs.vsix-file }}
+        OPENVSIX_README: ${{ inputs.readme }}
       run: |
-        $repo = ""
-        $issueTracker = ""
+        Add-Type -AssemblyName System.Web
 
-        # If no readme URL was specified, default to "<branch_name>/README.md"
-        if (-not "${{ inputs.readme }}") {
+        if (-not $Env:OPENVSIX_README) {
           $readmeUrl = "$Env:GITHUB_REF_NAME/README.md"
         } else {
-          $readmeUrl = "${{ inputs.readme }}"
+          $readmeUrl = $Env:OPENVSIX_README
         }
 
-        $repoUrl = "$Env:GITHUB_SERVER_URL/$Env:GITHUB_REPOSITORY/"
+        $repoUrl      = "$Env:GITHUB_SERVER_URL/$Env:GITHUB_REPOSITORY/"
+        $repo         = [System.Web.HttpUtility]::UrlEncode($repoUrl)
+        $issueTracker = [System.Web.HttpUtility]::UrlEncode($repoUrl + "issues/")
+        $readmeUrl    = [System.Web.HttpUtility]::UrlEncode($readmeUrl)
 
-        [Reflection.Assembly]::LoadWithPartialName("System.Web") | Out-Null
-        $repo = [System.Web.HttpUtility]::UrlEncode($repoUrl)
-        $issueTracker = [System.Web.HttpUtility]::UrlEncode(($repoUrl + "issues/"))
-        $readmeUrl = [System.Web.HttpUtility]::UrlEncode($readmeUrl)
-
-        # $fileNames = (Get-ChildItem $filePath -Recurse -File)
-        $vsixFile = "${{ inputs.vsix-file }}"
+        $vsixFile           = $Env:OPENVSIX_VSIX_FILE
         $vsixUploadEndpoint = "https://www.vsixgallery.com/api/upload"
+        $url                = "$vsixUploadEndpoint`?repo=$repo&issuetracker=$issueTracker&readmeUrl=$readmeUrl"
 
-        [string]$url = ($vsixUploadEndpoint + "?repo=" + $repo + "&issuetracker=" + $issueTracker + "&readmeUrl=" + $readmeUrl)
-        [byte[]]$bytes = [System.IO.File]::ReadAllBytes($vsixFile)
-             
-        try {
-            $webclient = New-Object System.Net.WebClient
-            $webclient.UploadFile($url, $vsixFile) | Out-Null
-            'OK' | Write-Host -ForegroundColor Green
+        if (-not (Test-Path $vsixFile)) {
+          Write-Error "VSIX file not found: $vsixFile"
+          exit 1
         }
-        catch{
-            'FAIL' | Write-Error
-            $_.Exception.Response.Headers["x-error"] | Write-Error
+
+        Write-Host "Uploading $vsixFile to $vsixUploadEndpoint"
+
+        try {
+          $response = Invoke-WebRequest `
+            -Uri $url `
+            -Method Post `
+            -Form @{ file = Get-Item $vsixFile } `
+            -UseBasicParsing
+          Write-Host -ForegroundColor Green ("OK ({0})" -f [int]$response.StatusCode)
+        }
+        catch {
+          Write-Host -ForegroundColor Red "FAIL"
+          $resp = $_.Exception.Response
+          if ($resp) {
+            Write-Host ("Status: {0} {1}" -f [int]$resp.StatusCode, $resp.StatusCode)
+            $xerror = $resp.Headers["x-error"]
+            if ($xerror) { Write-Host ("x-error: {0}" -f $xerror) }
+            if ($_.ErrorDetails -and $_.ErrorDetails.Message) {
+              Write-Host "Body:`n$($_.ErrorDetails.Message)"
+            }
+          }
+          else {
+            $ex = $_.Exception
+            while ($ex) {
+              Write-Host ("{0}: {1}" -f $ex.GetType().FullName, $ex.Message)
+              $ex = $ex.InnerException
+            }
+          }
+          exit 1
         }
